@@ -21,7 +21,7 @@ button.on{background:#F59E0B;color:#0f172a;border-color:#F59E0B;font-weight:600}
 <div id="bar"></div>
 <div id="wrap"><div id="ch"></div><canvas id="cv"></canvas><div id="panel">Yuklanmoqda…</div></div>
 <script>
-const SYM={'BTC':'BTCUSDT','Oltin (PAXG)':'PAXGUSDT'},TFS={'1m':60,'5m':300,'15m':900,'1h':3600,'4h':14400};
+const SYM={'BTC':'BTC/USD','Oltin (XAU/USD)':'XAU/USD'},TFS={'1m':60,'5m':300,'15m':900,'1h':3600,'4h':14400},IV={'1m':'1min','5m':'5min','15m':'15min','1h':'1h','4h':'4h'};
 const OFF=18000,WK=345600; // Toshkent UTC+5 (faqat ko'rsatish uchun); hisob UTC da
 let sym='BTC',tf='15m',showDead=true,showWeak=false,alertOn=false,ws,bars=[],X={},zones=[],weak=[],LC=0,LA=1,lastAl=0,lastDir=9,note='';
 const $=id=>document.getElementById(id),mp=a=>new Map(a.map(x=>[x.t,x]));
@@ -29,9 +29,28 @@ const chart=LightweightCharts.createChart($('ch'),{autoSize:true,layout:{backgro
 const ser=chart.addCandlestickSeries({upColor:'#22C55E',downColor:'#EF4444',borderVisible:false,wickUpColor:'#22C55E',wickDownColor:'#EF4444'});
 
 function atr(b,n=14){let a=[],s=0;for(let i=0;i<b.length;i++){const tr=i?Math.max(b[i].h-b[i].l,Math.abs(b[i].h-b[i-1].c),Math.abs(b[i].l-b[i-1].c)):b[i].h-b[i].l;s=i<n?(s*i+tr)/(i+1):(s*(n-1)+tr)/n;a.push(s)}return a}
-async function kl(s,i,n){
-  const r=(await (await fetch(`https://api.binance.com/api/v3/klines?symbol=${s}&interval=${i}&limit=${n}`)).json()).map(k=>({t:k[0]/1000,o:+k[1],h:+k[2],l:+k[3],c:+k[4]}));
-  const a=atr(r);r.forEach((x,j)=>x.a=a[j]);return r;
+const KEY=()=>{try{return localStorage.getItem('tdkey')||''}catch(e){return ''}};
+let timer,lastQ=0;
+const today=()=>new Date().toISOString().slice(0,10);
+function used(){try{const o=JSON.parse(localStorage.getItem('tdcnt')||'{}');return o.d==today()?o.n:0}catch(e){return 0}}
+function cnt(){try{const o={d:today(),n:used()+1};localStorage.setItem('tdcnt',JSON.stringify(o))}catch(e){}const e=$('cnt');if(e)e.textContent="So'rov: "+used()+'/800'}
+const pa=a=>{const r=atr(a);a.forEach((x,i)=>x.a=r[i]);return a};
+async function ts(iv,n){
+  cnt();
+  const r=await fetch(`https://api.twelvedata.com/time_series?symbol=${encodeURIComponent(SYM[sym])}&interval=${IV[iv]||iv}&outputsize=${n}&timezone=UTC&apikey=${encodeURIComponent(KEY())}`);
+  const j=await r.json();
+  if(j.status=='error')throw new Error(j.message);
+  return pa(j.values.reverse().map(v=>({t:Date.parse(v.datetime.replace(' ','T')+'Z')/1000,o:+v.open,h:+v.high,l:+v.low,c:+v.close})));
+}
+function agg(b,st,off=0){
+  const m=new Map();
+  for(const x of b){const k=Math.floor((x.t-off)/st)*st+off,y=m.get(k);if(!y)m.set(k,{t:k,o:x.o,h:x.h,l:x.l,c:x.c});else{y.h=Math.max(y.h,x.h);y.l=Math.min(y.l,x.l);y.c=x.c}}
+  return pa([...m.values()]);
+}
+async function htf(){
+  const [h1,m]=await Promise.all([ts('1h',5000),TFS[tf]<=900?ts('15m',1000):Promise.resolve([])]);
+  X={d:mp(agg(h1,86400)),h4:mp(agg(h1,14400)),h1:mp(h1),m15:mp(m),w:mp(agg(h1,604800,WK))};
+  lastQ=Math.floor(Date.now()/(TFS[tf]<=900?9e5:3.6e6));
 }
 function notify(t){if(!alertOn)return;t+=' | '+sym;note=t;try{new Notification('Tortish PRO',{body:t})}catch(e){}navigator.vibrate&&navigator.vibrate(200)}
 
@@ -176,27 +195,33 @@ function draw(){
 const rep=z=>Math.abs(z.kind)==2;
 
 async function load(f){
+  if(!KEY()){$('panel').textContent="Avval 🔑 Kalit tugmasini bosib Twelve Data API kalitini kiriting";return}
   try{
-    if(f){if(ws){ws.onclose=ws.onmessage=null;ws.close()}lastDir=9;lastAl=0;note=''}
-    const s=SYM[sym],g=(i,n)=>kl(s,i,n);
-    const [b,d,h4,h1,m,w]=await Promise.all([g(tf,1000),g('1d',400),g('4h',1000),g('1h',1000),g('15m',1000),g('1w',60)]);
-    bars=b;X={d:mp(d),h4:mp(h4),h1:mp(h1),m15:mp(m),w:mp(w)};
+    if(f){lastDir=9;lastAl=0;note='';$('panel').textContent='Yuklanmoqda…'}
+    const [b]=await Promise.all([ts(tf,1000),htf()]);
+    bars=b;
     ser.setData(bars.map(x=>({time:x.t+OFF,open:x.o,high:x.h,low:x.l,close:x.c})));
     calc(f);
-    if(f){chart.timeScale().setVisibleLogicalRange({from:bars.length-130,to:bars.length+8});conn()}
+    if(f){chart.timeScale().setVisibleLogicalRange({from:bars.length-130,to:bars.length+8});start()}
   }catch(e){$('panel').textContent="Ma'lumot olinmadi: "+e.message}
 }
-function conn(){
-  const my=ws=new WebSocket(`wss://stream.binance.com:9443/ws/${SYM[sym].toLowerCase()}@kline_${tf}`);
-  my.onmessage=e=>{
-    const k=JSON.parse(e.data).k,x={t:k.t/1000,o:+k.o,h:+k.h,l:+k.l,c:+k.c},l=bars[bars.length-1];
-    if(!l)return;
-    if(x.t==l.t)x.a=l.a;
-    if(x.t==l.t)bars[bars.length-1]=x;else bars.push(x);
-    ser.update({time:x.t+OFF,open:x.o,high:x.h,low:x.l,close:x.c});
-    if(k.x)load(false);
-  };
-  my.onclose=()=>setTimeout(()=>{if(ws===my)conn()},3000);
+function start(){
+  clearInterval(timer);
+  timer=setInterval(async()=>{
+    if(document.hidden||!KEY()||!bars.length)return;
+    try{
+      let ch=0;
+      for(const x of await ts(tf,3)){
+        const l=bars[bars.length-1];
+        if(x.t==l.t){x.a=l.a;bars[bars.length-1]=x}
+        else if(x.t>l.t){x.a=l.a;bars.push(x);ch=1}
+        else continue;
+        ser.update({time:x.t+OFF,open:x.o,high:x.h,low:x.l,close:x.c});
+      }
+      if(Math.floor(Date.now()/(TFS[tf]<=900?9e5:3.6e6))!=lastQ){await htf();ch=1}
+      if(ch)calc(false);
+    }catch(e){}
+  },TFS[tf]<=60?30000:60000);
 }
 function ui(){
   const b=$('bar');b.innerHTML='';
@@ -206,9 +231,12 @@ function ui(){
   mk('Tegilgan',showDead,()=>{showDead=!showDead;ui()});
   mk('Kuchsiz',showWeak,()=>{showWeak=!showWeak;ui()});
   mk('🔔 Alert',alertOn,()=>{alertOn=!alertOn;if(alertOn&&window.Notification)Notification.requestPermission();ui()});
+  mk('🔑 Kalit',!KEY(),()=>{const k=prompt('Twelve Data API kalitini kiriting',KEY());if(k!==null){try{localStorage.setItem('tdkey',k.trim())}catch(e){}ui();load(true)}});
+  const sp=document.createElement('span');sp.id='cnt';sp.style.cssText='color:#94a3b8;font-size:11px';sp.textContent="So'rov: "+used()+'/800';b.appendChild(sp);
 }
 const cv=$('cv'),cx=cv.getContext('2d');
 ui();load(true);draw();
 </script>
 </body>
 </html>
+
